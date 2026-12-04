@@ -206,11 +206,42 @@ function Start-ChannelRecording {
     }
 }
 
+function Get-TempFileRepairPlan {
+    # yt-dlp korrigiert bei --hls-use-mpegts den MPEG-TS-Inhalt der <name>.mp4 nach dem Stream-Ende per
+    # FixupM3U8: es schreibt <name>.temp.mp4 und benennt sie über die Originaldatei. Schlägt dieses
+    # Umbenennen fehl (Windows: WinError 32, z. B. Virenscanner/Medienbibliothek hält die Datei kurz
+    # fest), bleiben <name>.mp4 UND <name>.temp.mp4 liegen. Diese Funktion liefert die Reparatur-Pläne,
+    # um das fehlgeschlagene Umbenennen nachzuholen (rein lesend, keine Nebenwirkungen).
+    [CmdletBinding()]
+    param([Parameter(Mandatory)][string]$Folder, [Parameter(Mandatory)][string]$Prefix)
+
+    $plans = @()
+    $temps = @(Get-ChildItem -LiteralPath $Folder -File -ErrorAction SilentlyContinue |
+        Where-Object { $_.Name.StartsWith("$Prefix.", [StringComparison]::OrdinalIgnoreCase) -and $_.Name -match '\.temp\.[^.]+$' })
+    foreach ($temp in $temps) {
+        $target = Join-Path $Folder ($temp.Name -replace '\.temp\.', '.')
+        if (Test-Path -LiteralPath $target) {
+            $final = Get-Item -LiteralPath $target -ErrorAction SilentlyContinue
+            # Die Temp-Datei ist ein kompletter Remux der Originaldatei und dadurch etwas kleiner
+            # (MPEG-TS-Overhead entfällt). Ist sie DRAMATISCH kleiner, war ffmpeg vermutlich nur
+            # abgebrochen - dann lieber nichts anfassen, die Originaldatei bleibt intakt.
+            $plausible = (-not $final) -or ($final.Length -le 0) -or ($temp.Length -ge 0.8 * $final.Length)
+            $plans += @{ Temp = $temp.FullName; Target = $target; Mode = if ($plausible) { 'replace' } else { 'skip' } }
+        }
+        else {
+            $plans += @{ Temp = $temp.FullName; Target = $target; Mode = 'rename' }
+        }
+    }
+    return $plans
+}
+
 function Complete-PartialRecording {
     # Nach Ctrl+C (oder einem Absturz) bleibt bei --hls-use-mpegts eine abspielbare *.part-Datei (MPEG-TS)
     # liegen; yt-dlp führt Merge/Rename/Thumbnail dann nicht mehr aus. Hier wird der ffmpeg-Remux zu .mp4
     # nur GESTARTET (nicht blockierend) und als Job in $State.RemuxJobs vorgemerkt. Abgeschlossen wird er
     # von Update-RemuxJobs (Timer, alle 5 s) bzw. beim Beenden von Wait-RemuxJobs.
+    # Zusätzlich werden übrig gebliebene <name>.temp.mp4-Dateien aus einer fehlgeschlagenen yt-dlp-
+    # Nachbearbeitung fertiggestellt (s. Get-TempFileRepairPlan).
     [CmdletBinding()]
     param([Parameter(Mandatory)][string]$Channel, [Parameter(Mandatory)][hashtable]$State)
 
@@ -222,6 +253,30 @@ function Complete-PartialRecording {
 
     $parts = @(Get-ChildItem -LiteralPath $folder -File -ErrorAction SilentlyContinue |
         Where-Object { $_.Name.StartsWith("$prefix.", [StringComparison]::OrdinalIgnoreCase) -and $_.Extension -eq '.part' })
+
+    # Fehlgeschlagene yt-dlp-Nachbearbeitung nachholen (<name>.temp.mp4 -> <name>.mp4).
+    # Umbenennen statt Remux: die Temp-Datei ist bereits das fertige Ergebnis.
+    foreach ($plan in @(Get-TempFileRepairPlan -Folder $folder -Prefix $prefix)) {
+        try {
+            switch ($plan.Mode) {
+                'rename' {
+                    Move-Item -LiteralPath $plan.Temp -Destination $plan.Target -Force -ErrorAction Stop
+                    Write-Log -Channel $Channel -Level INFO -Message "Nachbearbeitung abgeschlossen: $([IO.Path]::GetFileName($plan.Temp)) -> $([IO.Path]::GetFileName($plan.Target)) (yt-dlp hatte das Umbenennen nicht beendet)"
+                }
+                'replace' {
+                    Move-Item -LiteralPath $plan.Temp -Destination $plan.Target -Force -ErrorAction Stop
+                    Write-Log -Channel $Channel -Level INFO -Message "Nachbearbeitung abgeschlossen: $([IO.Path]::GetFileName($plan.Target)) korrigiert (yt-dlp hatte das Umbenennen der .temp-Datei nicht beendet)"
+                }
+                'skip' {
+                    Write-Log -Channel $Channel -Level WARN -Message "Übrig gebliebene .temp-Datei wirkt unvollständig und bleibt erhalten: $([IO.Path]::GetFileName($plan.Temp))"
+                }
+            }
+        }
+        catch {
+            Write-Log -Channel $Channel -Level WARN -Message "Konnte $([IO.Path]::GetFileName($plan.Temp)) nicht nachholen: $($_.Exception.Message) (Datei bleibt erhalten)"
+        }
+    }
+
     foreach ($part in $parts) {
         try {
             # Läuft für diese Datei schon ein Remux, nichts doppelt starten.
@@ -435,4 +490,4 @@ function Get-RecordingSize {
     return $sum
 }
 
-Export-ModuleMember -Function Start-ChannelRecording, Stop-ChannelRecording, Complete-PartialRecording, Test-ChannelRecording, Get-RecordingStatus, Get-RecordingSize, Get-OrphanRecorder, Update-RemuxJobs, Wait-RemuxJobs, ConvertTo-ArgumentString, Get-SafeFileName, Test-FreeDiskSpace
+Export-ModuleMember -Function Start-ChannelRecording, Stop-ChannelRecording, Complete-PartialRecording, Get-TempFileRepairPlan, Test-ChannelRecording, Get-RecordingStatus, Get-RecordingSize, Get-OrphanRecorder, Update-RemuxJobs, Wait-RemuxJobs, ConvertTo-ArgumentString, Get-SafeFileName, Test-FreeDiskSpace

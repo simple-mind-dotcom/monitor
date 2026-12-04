@@ -101,6 +101,10 @@ Relative Pfade gelten ab dem Projektordner, `~` wird zum Benutzerprofil aufgelö
 - Mit `--hls-use-mpegts` (twitch.conf) bleibt nach einem Stopp per Ctrl+C eine `.part`-Datei (MPEG-TS) übrig.
   Das Monitor-Skript remuxt sie danach per `ffmpeg -c copy` zu `.mp4` (siehe `ffmpegPath` in `configs/config.json`).
   Eingebettete Metadaten/Thumbnails fehlen bei solchen Dateien; endet der Stream normal, erledigt yt-dlp alles selbst.
+- Manchmal scheitert yt-dlp beim letzten Schritt der eigenen Nachbearbeitung (Umbenennen von
+  `<name>.temp.mp4` auf `<name>.mp4`, z. B. wenn ein Virenscanner die Datei kurz sperrt). Die App erkennt
+  solche Reste nach dem yt-dlp-Ende und holt das Umbenennen selbst nach - nur wenn die Temp-Datei plausibel
+  vollständig ist; sonst bleiben beide Dateien liegen und es wird eine Warnung geloggt.
 - `--cookies-from-browser firefox` (twitch.conf) kann scheitern, während Firefox läuft oder das Profil gesperrt ist.
   In dem Fall die yt-dlp-Fehlermeldung in `<kanal>.ytdlp.err.log` prüfen.
 

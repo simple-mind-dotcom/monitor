@@ -71,3 +71,59 @@ Describe 'Get-RecordingSize Caching (Recorder)' -Tag 'Recorder' {
         Get-RecordingSize -Channel 'chan' -State $script:state | Should -Be 12345
     }
 }
+
+Describe 'Get-TempFileRepairPlan (Recorder)' -Tag 'Recorder' {
+    BeforeAll {
+        Import-Module (Join-Path $PSScriptRoot '..\modules\Recorder.psm1') -Force -DisableNameChecking
+        function New-TestFile {
+            param([string]$Folder, [string]$Name, [int]$Bytes)
+            $path = Join-Path $Folder $Name
+            Set-Content -LiteralPath $path -Value ('x' * $Bytes) -NoNewline
+            return (Get-Item -LiteralPath $path)
+        }
+    }
+
+    It 'plant ein Umbenennen, wenn kein Ziel existiert' {
+        $folder = Join-Path $TestDrive 'rec-rename'
+        New-Item -ItemType Directory -Path $folder | Out-Null
+        $null = New-TestFile -Folder $folder -Name '20260101_stream.temp.mp4' -Bytes 100
+        $plans = @(Get-TempFileRepairPlan -Folder $folder -Prefix '20260101_stream')
+        $plans.Count | Should -Be 1
+        $plans[0].Mode | Should -Be 'rename'
+        $plans[0].Target | Should -Be (Join-Path $folder '20260101_stream.mp4')
+    }
+
+    It 'plant ein Ersetzen, wenn die Temp-Datei plausibel vollstaendig ist' {
+        $folder = Join-Path $TestDrive 'rec-replace'
+        New-Item -ItemType Directory -Path $folder | Out-Null
+        $null = New-TestFile -Folder $folder -Name '20260101_stream.mp4' -Bytes 1000
+        $null = New-TestFile -Folder $folder -Name '20260101_stream.temp.mp4' -Bytes 950
+        $plans = @(Get-TempFileRepairPlan -Folder $folder -Prefix '20260101_stream')
+        $plans[0].Mode | Should -Be 'replace'
+    }
+
+    It 'ueberspringt eine offenbar unvollstaendige Temp-Datei' {
+        $folder = Join-Path $TestDrive 'rec-skip'
+        New-Item -ItemType Directory -Path $folder | Out-Null
+        $null = New-TestFile -Folder $folder -Name '20260101_stream.mp4' -Bytes 1000
+        $null = New-TestFile -Folder $folder -Name '20260101_stream.temp.mp4' -Bytes 100
+        $plans = @(Get-TempFileRepairPlan -Folder $folder -Prefix '20260101_stream')
+        $plans[0].Mode | Should -Be 'skip'
+    }
+
+    It 'beachtet nur Dateien mit passendem Praefix' {
+        $folder = Join-Path $TestDrive 'rec-prefix'
+        New-Item -ItemType Directory -Path $folder | Out-Null
+        $null = New-TestFile -Folder $folder -Name 'anderer_kanal.temp.mp4' -Bytes 100
+        $null = New-TestFile -Folder $folder -Name '20260101_stream.temp.mp4' -Bytes 100
+        $plans = @(Get-TempFileRepairPlan -Folder $folder -Prefix '20260101_stream')
+        $plans.Count | Should -Be 1
+    }
+
+    It 'liefert ohne Temp-Dateien keinen Plan' {
+        $folder = Join-Path $TestDrive 'rec-empty'
+        New-Item -ItemType Directory -Path $folder | Out-Null
+        $null = New-TestFile -Folder $folder -Name '20260101_stream.mp4' -Bytes 100
+        @(Get-TempFileRepairPlan -Folder $folder -Prefix '20260101_stream').Count | Should -Be 0
+    }
+}
