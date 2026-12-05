@@ -227,9 +227,9 @@ function Get-TempFileRepairPlan {
             $final = Get-Item -LiteralPath $target -ErrorAction SilentlyContinue
             # Die Temp-Datei ist ein kompletter Remux der Originaldatei und dadurch etwas kleiner
             # (MPEG-TS-Overhead entfällt). Ist sie DRAMATISCH kleiner, war ffmpeg vermutlich nur
-            # abgebrochen - dann lieber nichts anfassen, die Originaldatei bleibt intakt.
+            # abgebrochen - dann ist sie Müll und wird verworfen; die Originaldatei bleibt intakt.
             $plausible = (-not $final) -or ($final.Length -le 0) -or ($temp.Length -ge 0.8 * $final.Length)
-            $plans += @{ Temp = $temp.FullName; Target = $target; Mode = if ($plausible) { 'replace' } else { 'skip' } }
+            $plans += @{ Temp = $temp.FullName; Target = $target; Mode = if ($plausible) { 'replace' } else { 'discard' } }
         }
         else {
             $plans += @{ Temp = $temp.FullName; Target = $target; Mode = 'rename' }
@@ -242,6 +242,8 @@ $script:TempRepairSeen = @{}   # Temp-Pfad -> zuletzt geloggter Modus (gegen Log
 
 function Invoke-TempFileRepair {
     # Führt EINEN Reparatur-Plan aus (yt-dlp hätte dasselbe getan: Temp-Datei über das Ziel umbenennen).
+    # Im Anschluss wird ein daneben liegendes Thumbnail (<name>.jpg) per ffmpeg eingebettet - yt-dlp
+    # hat genau das vor dem Abbruch nicht mehr geschafft.
     # Log-Einträge pro Datei nur beim ersten Mal bzw. bei Moduswechsel - die periodische Aufräumrunde
     # käme sonst bei einer dauerhaft gesperrten Datei alle 60 s mit derselben WARN.
     [CmdletBinding()]
@@ -255,13 +257,20 @@ function Invoke-TempFileRepair {
             'rename' {
                 Move-Item -LiteralPath $Plan.Temp -Destination $Plan.Target -Force -ErrorAction Stop
                 Write-Log @logParams -Level INFO -Message "Nachbearbeitung abgeschlossen: $tempName -> $targetName (yt-dlp hatte das Umbenennen nicht beendet)"
+                Request-ThumbnailEmbed -State $State -Channel $Channel -Target $Plan.Target
             }
             'replace' {
                 Move-Item -LiteralPath $Plan.Temp -Destination $Plan.Target -Force -ErrorAction Stop
                 Write-Log @logParams -Level INFO -Message "Nachbearbeitung abgeschlossen: $targetName korrigiert (yt-dlp hatte das Umbenennen der .temp-Datei nicht beendet)"
+                Request-ThumbnailEmbed -State $State -Channel $Channel -Target $Plan.Target
             }
-            'skip' {
-                Write-Log @logParams -Level WARN -Message "Übrig gebliebene .temp-Datei wirkt unvollständig und bleibt erhalten: $tempName"
+            'discard' {
+                # Temp-Datei ist dramatisch kleiner als die fertige Aufnahme: abgebrochener ffmpeg-
+                # Zwischenausdruck (Müll). Die fertige <name>.mp4 ist die vollständige Aufnahme - die
+                # Temp-Datei wird entfernt und das Thumbnail in sie eingebettet.
+                Remove-Item -LiteralPath $Plan.Temp -Force -ErrorAction Stop
+                Write-Log @logParams -Level INFO -Message "Unvollständige .temp-Datei verworfen: $tempName (die fertige Aufnahme ist $targetName)"
+                Request-ThumbnailEmbed -State $State -Channel $Channel -Target $Plan.Target
             }
         }
         $script:TempRepairSeen.Remove($Plan.Temp)
@@ -275,6 +284,76 @@ function Invoke-TempFileRepair {
             Write-Log @logParams -Level DEBUG -Message $msg
         }
         $script:TempRepairSeen[$Plan.Temp] = 'failed'
+    }
+}
+
+function Get-ThumbnailCandidates {
+    # Findet fertige Aufnahmen mit daneben liegendem, nicht eingebettetem Thumbnail
+    # (<name>.mp4 + <name>.jpg). Rein lesend; die Einbettung startet Request-ThumbnailEmbed.
+    [CmdletBinding()]
+    param([Parameter(Mandatory)][string]$Folder)
+
+    $targets = @()
+    foreach ($file in @(Get-ChildItem -LiteralPath $Folder -File -ErrorAction SilentlyContinue)) {
+        if ($file.Extension -ine '.jpg') { continue }
+        $candidate = [IO.Path]::ChangeExtension($file.FullName, '.mp4')
+        if (Test-Path -LiteralPath $candidate) { $targets += $candidate }
+    }
+    return $targets
+}
+
+function Get-ThumbnailEmbedArgs {
+    # ffmpeg-Aufruf zum Einbetten eines Covers in eine MP4. -c copy: kein Re-Encoding; ffmpeg erkennt
+    # den Inhalt der Datei selbst, d. h. nebenbei wird auch ein MPEG-TS-Inhalt in einen echten
+    # MP4-Container remuxt (was yt-dlps abgebrochenes FixupM3U8 sonst erledigt hätte).
+    [CmdletBinding()]
+    param([Parameter(Mandatory)][string]$Video, [Parameter(Mandatory)][string]$Thumbnail, [Parameter(Mandatory)][string]$Output)
+
+    return @(
+        '-hide_banner', '-loglevel', 'error', '-y',
+        '-i', $Video, '-i', $Thumbnail,
+        '-map', '0', '-map', '1', '-c', 'copy',
+        '-disposition:v:1', 'attached_pic',
+        '-metadata:s:v:1', 'title=Album cover', '-metadata:s:v:1', 'comment=Cover (front)',
+        '-movflags', '+faststart',
+        $Output
+    )
+}
+
+function Request-ThumbnailEmbed {
+    # Bettet ein <name>.jpg als Cover in die fertige Aufnahme <name>.mp4 ein - nicht blockierend als
+    # Remux-Job (ffmpeg schreibt die Datei komplett neu, auch bei -c copy dauert das bei langen
+    # Aufnahmen). Die .jpg wird erst bei Erfolg gelöscht; bei Fehlern bleiben Aufnahme und .jpg unangetastet.
+    [CmdletBinding()]
+    param([Parameter(Mandatory)][hashtable]$State, [string]$Channel, [Parameter(Mandatory)][string]$Target)
+
+    if (-not (Test-Path -LiteralPath $Target)) { return $false }
+    $thumb = [IO.Path]::ChangeExtension($Target, '.jpg')
+    if (-not (Test-Path -LiteralPath $thumb)) { return $false }
+    try { if ((Get-Item -LiteralPath $thumb).Length -le 0) { return $false } } catch { return $false }
+    if ($null -eq $State.RemuxJobs) { $State.RemuxJobs = New-Object System.Collections.ArrayList }
+    # Kein Doppel-Job für dieselbe Aufnahme.
+    if (@($State.RemuxJobs | Where-Object { $_.Target -eq $Target }).Count -gt 0) { return $false }
+
+    $logParams = if ($Channel) { @{ Channel = $Channel } } else { @{} }
+    try {
+        # Ausgabe bewusst als <name>.temp.mp4: bleibt der Job stecken (z. B. App-Absturz), übernimmt
+        # die Aufräumrunde die Datei wie jede andere yt-dlp-.temp-Datei (Plausibilitätsprüfung greift).
+        $tmp = [IO.Path]::ChangeExtension($Target, '.temp.mp4')
+        Write-Log @logParams -Level INFO -Message "Bette Thumbnail ein (im Hintergrund): $([IO.Path]::GetFileName($Target))"
+        $ff = Start-Process -FilePath $State.Config.FfmpegPath `
+            -ArgumentList (ConvertTo-ArgumentString -Items (Get-ThumbnailEmbedArgs -Video $Target -Thumbnail $thumb -Output $tmp)) `
+            -PassThru -WindowStyle Hidden -ErrorAction Stop
+        $null = $ff.Handle   # Handle cachen, sonst ist ExitCode bei Windows PowerShell 5.1 später leer.
+        [void]$State.RemuxJobs.Add(@{
+            Channel = $Channel; Process = $ff; Part = $thumb; Target = $Target; Tmp = $tmp
+            StartedAt = Get-Date; Kind = 'thumbnail'
+        })
+        return $true
+    }
+    catch {
+        Write-Log @logParams -Level WARN -Message "Thumbnail-Einbettung nicht möglich (ffmpeg im PATH?): $($_.Exception.Message)"
+        return $false
     }
 }
 
@@ -303,8 +382,17 @@ function Update-YtDlpLeftovers {
 
     foreach ($folder in @($folders.Keys)) {
         if (-not (Test-Path -LiteralPath $folder)) { continue }
+        $channel = $folders[$folder]
         foreach ($plan in @(Get-TempFileRepairPlan -Folder $folder)) {
-            Invoke-TempFileRepair -State $State -Channel $folders[$folder] -Plan $plan
+            # Keine Datei anfassen, die ein laufender Remux-/Thumbnail-Job gerade schreibt oder als
+            # Ziel hat - sonst würde die Aufräumrunde die eigene ffmpeg-Ausgabe löschen.
+            if (@($State.RemuxJobs | Where-Object { $_.Tmp -eq $plan.Temp -or $_.Target -eq $plan.Target }).Count -gt 0) { continue }
+            Invoke-TempFileRepair -State $State -Channel $channel -Plan $plan
+        }
+        # Fertige Aufnahmen mit daneben liegendem, nie eingebettetem Thumbnail nachziehen
+        # (z. B. Reste aus Zeiten vor diesem Fix).
+        foreach ($candidate in @(Get-ThumbnailCandidates -Folder $folder)) {
+            Request-ThumbnailEmbed -State $State -Channel $channel -Target $candidate
         }
     }
 }
@@ -331,6 +419,7 @@ function Complete-PartialRecording {
     # Fehlgeschlagene yt-dlp-Nachbearbeitung nachholen (<name>.temp.mp4 -> <name>.mp4).
     # Umbenennen statt Remux: die Temp-Datei ist bereits das fertige Ergebnis.
     foreach ($plan in @(Get-TempFileRepairPlan -Folder $folder -Prefix $prefix)) {
+        if (@($State.RemuxJobs | Where-Object { $_.Tmp -eq $plan.Temp -or $_.Target -eq $plan.Target }).Count -gt 0) { continue }
         Invoke-TempFileRepair -State $State -Channel $Channel -Plan $plan
     }
 
@@ -386,18 +475,31 @@ function Update-RemuxJobs {
             $partName = [IO.Path]::GetFileName($job.Part)
             if ($exitCode -eq 0 -and (Test-Path -LiteralPath $job.Tmp)) {
                 Move-Item -LiteralPath $job.Tmp -Destination $job.Target -Force
-                Remove-Item -LiteralPath $job.Part -Force
+                Remove-Item -LiteralPath $job.Part -Force -ErrorAction SilentlyContinue
                 $ytdl = $job.Part -replace '\.part$', '.ytdl'
                 if (Test-Path -LiteralPath $ytdl) { Remove-Item -LiteralPath $ytdl -Force -ErrorAction SilentlyContinue }
-                Write-Log -Channel $job.Channel -Level INFO -Message "Remux abgeschlossen: $([IO.Path]::GetFileName($job.Target))"
+                if ($job.Kind -eq 'thumbnail') {
+                    Write-Log -Channel $job.Channel -Level INFO -Message "Thumbnail eingebettet: $([IO.Path]::GetFileName($job.Target))"
+                }
+                else {
+                    Write-Log -Channel $job.Channel -Level INFO -Message "Remux abgeschlossen: $([IO.Path]::GetFileName($job.Target))"
+                }
             }
             else {
                 if (Test-Path -LiteralPath $job.Tmp) { Remove-Item -LiteralPath $job.Tmp -Force -ErrorAction SilentlyContinue }
-                Write-Log -Channel $job.Channel -Level ERROR -Message "ffmpeg-Remux fehlgeschlagen (Exit-Code $exitCode); .part-Datei bleibt erhalten: $partName"
+                if ($job.Kind -eq 'thumbnail') {
+                    Write-Log -Channel $job.Channel -Level ERROR -Message "Thumbnail-Einbettung fehlgeschlagen (Exit-Code $exitCode); Aufnahme und .jpg bleiben unverändert: $([IO.Path]::GetFileName($job.Target))"
+                }
+                else {
+                    Write-Log -Channel $job.Channel -Level ERROR -Message "ffmpeg-Remux fehlgeschlagen (Exit-Code $exitCode); .part-Datei bleibt erhalten: $partName"
+                }
             }
             $State.RemuxJobs.Remove($job)
         }
         catch {
+            # Tmp-Datei aufräumen, sonst bliebe bei einem fehlgeschlagenen Verschieben (z. B. gesperrte
+            # Zieldatei) eine .remux.mp4/.temp.mp4 liegen.
+            try { if ($job.Tmp -and (Test-Path -LiteralPath $job.Tmp)) { Remove-Item -LiteralPath $job.Tmp -Force -ErrorAction SilentlyContinue } } catch { }
             Write-Log -Channel $job.Channel -Level ERROR -Message "Remux-Abschluss fehlgeschlagen: $($_.Exception.Message)"
             $State.RemuxJobs.Remove($job)   # sonst würde derselbe Fehler alle 5 s wiederkehren
         }
@@ -547,4 +649,4 @@ function Get-RecordingSize {
     return $sum
 }
 
-Export-ModuleMember -Function Start-ChannelRecording, Stop-ChannelRecording, Complete-PartialRecording, Get-TempFileRepairPlan, Invoke-TempFileRepair, Update-YtDlpLeftovers, Test-ChannelRecording, Get-RecordingStatus, Get-RecordingSize, Get-OrphanRecorder, Update-RemuxJobs, Wait-RemuxJobs, ConvertTo-ArgumentString, Get-SafeFileName, Test-FreeDiskSpace
+Export-ModuleMember -Function Start-ChannelRecording, Stop-ChannelRecording, Complete-PartialRecording, Get-TempFileRepairPlan, Invoke-TempFileRepair, Update-YtDlpLeftovers, Get-ThumbnailCandidates, Get-ThumbnailEmbedArgs, Request-ThumbnailEmbed, Test-ChannelRecording, Get-RecordingStatus, Get-RecordingSize, Get-OrphanRecorder, Update-RemuxJobs, Wait-RemuxJobs, ConvertTo-ArgumentString, Get-SafeFileName, Test-FreeDiskSpace
