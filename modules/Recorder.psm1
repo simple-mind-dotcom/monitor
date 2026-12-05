@@ -212,12 +212,15 @@ function Get-TempFileRepairPlan {
     # Umbenennen fehl (Windows: WinError 32, z. B. Virenscanner/Medienbibliothek hält die Datei kurz
     # fest), bleiben <name>.mp4 UND <name>.temp.mp4 liegen. Diese Funktion liefert die Reparatur-Pläne,
     # um das fehlgeschlagene Umbenennen nachzuholen (rein lesend, keine Nebenwirkungen).
+    # Mit -Prefix werden nur Dateien dieses Aufnahme-Präfixes beachtet; ohne -Prefix alle *.temp.*-Dateien
+    # im Ordner (für die periodische Aufräumrunde, die auch Reste nach einem App-Neustart erwischt).
     [CmdletBinding()]
-    param([Parameter(Mandatory)][string]$Folder, [Parameter(Mandatory)][string]$Prefix)
+    param([Parameter(Mandatory)][string]$Folder, [string]$Prefix)
 
     $plans = @()
     $temps = @(Get-ChildItem -LiteralPath $Folder -File -ErrorAction SilentlyContinue |
-        Where-Object { $_.Name.StartsWith("$Prefix.", [StringComparison]::OrdinalIgnoreCase) -and $_.Name -match '\.temp\.[^.]+$' })
+        Where-Object { $_.Name -match '\.temp\.[^.]+$' -and
+                       (-not $Prefix -or $_.Name.StartsWith("$Prefix.", [StringComparison]::OrdinalIgnoreCase)) })
     foreach ($temp in $temps) {
         $target = Join-Path $Folder ($temp.Name -replace '\.temp\.', '.')
         if (Test-Path -LiteralPath $target) {
@@ -233,6 +236,77 @@ function Get-TempFileRepairPlan {
         }
     }
     return $plans
+}
+
+$script:TempRepairSeen = @{}   # Temp-Pfad -> zuletzt geloggter Modus (gegen Log-Spam bei Dauersperren)
+
+function Invoke-TempFileRepair {
+    # Führt EINEN Reparatur-Plan aus (yt-dlp hätte dasselbe getan: Temp-Datei über das Ziel umbenennen).
+    # Log-Einträge pro Datei nur beim ersten Mal bzw. bei Moduswechsel - die periodische Aufräumrunde
+    # käme sonst bei einer dauerhaft gesperrten Datei alle 60 s mit derselben WARN.
+    [CmdletBinding()]
+    param([Parameter(Mandatory)][hashtable]$State, [string]$Channel, [Parameter(Mandatory)][hashtable]$Plan)
+
+    $tempName = [IO.Path]::GetFileName($Plan.Temp)
+    $targetName = [IO.Path]::GetFileName($Plan.Target)
+    $logParams = if ($Channel) { @{ Channel = $Channel } } else { @{} }
+    try {
+        switch ($Plan.Mode) {
+            'rename' {
+                Move-Item -LiteralPath $Plan.Temp -Destination $Plan.Target -Force -ErrorAction Stop
+                Write-Log @logParams -Level INFO -Message "Nachbearbeitung abgeschlossen: $tempName -> $targetName (yt-dlp hatte das Umbenennen nicht beendet)"
+            }
+            'replace' {
+                Move-Item -LiteralPath $Plan.Temp -Destination $Plan.Target -Force -ErrorAction Stop
+                Write-Log @logParams -Level INFO -Message "Nachbearbeitung abgeschlossen: $targetName korrigiert (yt-dlp hatte das Umbenennen der .temp-Datei nicht beendet)"
+            }
+            'skip' {
+                Write-Log @logParams -Level WARN -Message "Übrig gebliebene .temp-Datei wirkt unvollständig und bleibt erhalten: $tempName"
+            }
+        }
+        $script:TempRepairSeen.Remove($Plan.Temp)
+    }
+    catch {
+        $msg = "Konnte $tempName nicht nachholen: $($_.Exception.Message) (Datei bleibt erhalten)"
+        if ($script:TempRepairSeen[$Plan.Temp] -ne 'failed') {
+            Write-Log @logParams -Level WARN -Message $msg
+        }
+        else {
+            Write-Log @logParams -Level DEBUG -Message $msg
+        }
+        $script:TempRepairSeen[$Plan.Temp] = 'failed'
+    }
+}
+
+function Update-YtDlpLeftovers {
+    # Periodische Aufräumrunde (Remux-Timer, intern auf 60 s gedrosselt): holt fehlgeschlagene yt-dlp-
+    # Nachbearbeitungen nach - unabhängig davon, ob die App die Aufnahme selbst beobachtet hat. Damit
+    # werden auch Reste repariert, die vor einem App-Neustart entstanden sind, und Sperr-Fälle werden
+    # später erneut versucht (die Einmal-Reparatur in Complete-PartialRecording hat keine zweite Chance).
+    [CmdletBinding()]
+    param([Parameter(Mandatory)][hashtable]$State)
+
+    if ($null -eq $State.TempRepairLastRun) { $State.TempRepairLastRun = [datetime]::MinValue }
+    if (((Get-Date) - $State.TempRepairLastRun).TotalSeconds -lt 60) { return }
+    $State.TempRepairLastRun = Get-Date
+
+    # Ordner der Kanäle sammeln (auch ohne laufende Aufnahme: OutputFolder fehlt ggf. nach Neustart).
+    $folders = @{}
+    foreach ($name in @($State.Channels.Keys)) {
+        $cs = $State.Channels[$name]
+        # Während einer laufenden Aufnahme/Finalisierung nichts anfassen (die .temp-Datei kann gerade
+        # von yt-dlp geschrieben werden; der normale Abschluss läuft nach dem Prozessende).
+        if (Test-ChannelRecording -Channel $name -State $State) { continue }
+        $folder = if ($cs.OutputFolder) { $cs.OutputFolder } else { Join-Path $State.Config.OutputDirectory $name }
+        if ($folder) { $folders[$folder] = $name }
+    }
+
+    foreach ($folder in @($folders.Keys)) {
+        if (-not (Test-Path -LiteralPath $folder)) { continue }
+        foreach ($plan in @(Get-TempFileRepairPlan -Folder $folder)) {
+            Invoke-TempFileRepair -State $State -Channel $folders[$folder] -Plan $plan
+        }
+    }
 }
 
 function Complete-PartialRecording {
@@ -257,24 +331,7 @@ function Complete-PartialRecording {
     # Fehlgeschlagene yt-dlp-Nachbearbeitung nachholen (<name>.temp.mp4 -> <name>.mp4).
     # Umbenennen statt Remux: die Temp-Datei ist bereits das fertige Ergebnis.
     foreach ($plan in @(Get-TempFileRepairPlan -Folder $folder -Prefix $prefix)) {
-        try {
-            switch ($plan.Mode) {
-                'rename' {
-                    Move-Item -LiteralPath $plan.Temp -Destination $plan.Target -Force -ErrorAction Stop
-                    Write-Log -Channel $Channel -Level INFO -Message "Nachbearbeitung abgeschlossen: $([IO.Path]::GetFileName($plan.Temp)) -> $([IO.Path]::GetFileName($plan.Target)) (yt-dlp hatte das Umbenennen nicht beendet)"
-                }
-                'replace' {
-                    Move-Item -LiteralPath $plan.Temp -Destination $plan.Target -Force -ErrorAction Stop
-                    Write-Log -Channel $Channel -Level INFO -Message "Nachbearbeitung abgeschlossen: $([IO.Path]::GetFileName($plan.Target)) korrigiert (yt-dlp hatte das Umbenennen der .temp-Datei nicht beendet)"
-                }
-                'skip' {
-                    Write-Log -Channel $Channel -Level WARN -Message "Übrig gebliebene .temp-Datei wirkt unvollständig und bleibt erhalten: $([IO.Path]::GetFileName($plan.Temp))"
-                }
-            }
-        }
-        catch {
-            Write-Log -Channel $Channel -Level WARN -Message "Konnte $([IO.Path]::GetFileName($plan.Temp)) nicht nachholen: $($_.Exception.Message) (Datei bleibt erhalten)"
-        }
+        Invoke-TempFileRepair -State $State -Channel $Channel -Plan $plan
     }
 
     foreach ($part in $parts) {
@@ -490,4 +547,4 @@ function Get-RecordingSize {
     return $sum
 }
 
-Export-ModuleMember -Function Start-ChannelRecording, Stop-ChannelRecording, Complete-PartialRecording, Get-TempFileRepairPlan, Test-ChannelRecording, Get-RecordingStatus, Get-RecordingSize, Get-OrphanRecorder, Update-RemuxJobs, Wait-RemuxJobs, ConvertTo-ArgumentString, Get-SafeFileName, Test-FreeDiskSpace
+Export-ModuleMember -Function Start-ChannelRecording, Stop-ChannelRecording, Complete-PartialRecording, Get-TempFileRepairPlan, Invoke-TempFileRepair, Update-YtDlpLeftovers, Test-ChannelRecording, Get-RecordingStatus, Get-RecordingSize, Get-OrphanRecorder, Update-RemuxJobs, Wait-RemuxJobs, ConvertTo-ArgumentString, Get-SafeFileName, Test-FreeDiskSpace

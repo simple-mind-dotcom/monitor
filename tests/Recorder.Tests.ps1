@@ -127,3 +127,29 @@ Describe 'Get-TempFileRepairPlan (Recorder)' -Tag 'Recorder' {
         @(Get-TempFileRepairPlan -Folder $folder -Prefix '20260101_stream').Count | Should -Be 0
     }
 }
+
+Describe 'Get-TempFileRepairPlan ohne Praefix (Recorder)' -Tag 'Recorder' {
+    BeforeAll {
+        Import-Module (Join-Path $PSScriptRoot '..\modules\Recorder.psm1') -Force -DisableNameChecking
+    }
+
+    It 'findet ohne Prefix alle .temp-Dateien im Ordner (Aufräumrunde nach App-Neustart)' {
+        $folder = Join-Path $TestDrive 'rec-generic'
+        New-Item -ItemType Directory -Path $folder | Out-Null
+        Set-Content -LiteralPath (Join-Path $folder '20260101_anderer_stream.temp.mp4') -Value ('x' * 100)
+        Set-Content -LiteralPath (Join-Path $folder '20260102_noch_ein_stream.temp.mp4') -Value ('x' * 100)
+        $plans = @(Get-TempFileRepairPlan -Folder $folder)
+        $plans.Count | Should -Be 2
+        $plans | ForEach-Object { $_.Mode | Should -Be 'rename' }
+    }
+
+    It 'beachtet mit Prefix weiterhin nur passende Dateien' {
+        $folder = Join-Path $TestDrive 'rec-generic-prefix'
+        New-Item -ItemType Directory -Path $folder | Out-Null
+        Set-Content -LiteralPath (Join-Path $folder 'anderer_kanal.temp.mp4') -Value ('x' * 100)
+        Set-Content -LiteralPath (Join-Path $folder '20260101_stream.temp.mp4') -Value ('x' * 100)
+        $plans = @(Get-TempFileRepairPlan -Folder $folder -Prefix '20260101_stream')
+        $plans.Count | Should -Be 1
+        $plans[0].Target | Should -Be (Join-Path $folder '20260101_stream.mp4')
+    }
+}
