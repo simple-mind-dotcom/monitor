@@ -319,11 +319,15 @@ function Start-Monitor {
     $State.Timers.Poll = $pollTimer
     $pollTimer.Start()
 
-    # Remux-Jobs (ffmpeg läuft im Hintergrund) regelmäßig und billig auf Fertigstellung prüfen.
+    # Remux-Jobs (ffmpeg läuft im Hintergrund) regelmäßig und billig auf Fertigstellung prüfen;
+    # im selben Takt (intern auf 60 s gedrosselt) auch übrig gebliebene yt-dlp-.temp-Dateien nachholen.
     $remuxTimer = New-Object System.Windows.Forms.Timer
     $remuxTimer.Interval = 5000
     $remuxTimer.add_Tick({
-        try { Update-RemuxJobs -State $State }
+        try {
+            Update-RemuxJobs -State $State
+            Update-YtDlpLeftovers -State $State
+        }
         catch { Write-Log -Level ERROR -Message "Remux-Timer: $($_.Exception.Message)" }
     }.GetNewClosure())
     $State.Timers.Remux = $remuxTimer

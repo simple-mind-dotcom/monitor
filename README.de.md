@@ -103,8 +103,10 @@ Relative Pfade gelten ab dem Projektordner, `~` wird zum Benutzerprofil aufgelö
   Eingebettete Metadaten/Thumbnails fehlen bei solchen Dateien; endet der Stream normal, erledigt yt-dlp alles selbst.
 - Manchmal scheitert yt-dlp beim letzten Schritt der eigenen Nachbearbeitung (Umbenennen von
   `<name>.temp.mp4` auf `<name>.mp4`, z. B. wenn ein Virenscanner die Datei kurz sperrt). Die App erkennt
-  solche Reste nach dem yt-dlp-Ende und holt das Umbenennen selbst nach - nur wenn die Temp-Datei plausibel
-  vollständig ist; sonst bleiben beide Dateien liegen und es wird eine Warnung geloggt.
+  solche Reste und holt das Umbenennen selbst nach: einmal direkt nach dem yt-dlp-Ende und zusätzlich
+  in einer regelmäßigen Aufräumrunde (alle 60 s, auch für Reste aus Zeiten vor einem App-Neustart). Die
+  Temp-Datei wird nur übernommen, wenn sie plausibel vollständig ist; sonst bleiben beide Dateien liegen
+  und es wird eine Warnung geloggt.
 - `--cookies-from-browser firefox` (twitch.conf) kann scheitern, während Firefox läuft oder das Profil gesperrt ist.
   In dem Fall die yt-dlp-Fehlermeldung in `<kanal>.ytdlp.err.log` prüfen.
 
