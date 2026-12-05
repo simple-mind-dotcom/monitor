@@ -102,9 +102,12 @@ Relative paths are resolved from the project folder, `~` points to the user prof
   lack embedded metadata/thumbnails; if the stream ends normally, yt-dlp handles everything itself.
 - Sometimes yt-dlp fails at the very last step of its own post-processing (renaming `<name>.temp.mp4` over
   `<name>.mp4`, e.g. when a virus scanner briefly locks the file). The monitor detects such leftovers and
-  completes the rename itself: once right after yt-dlp exits and additionally in a periodic sweep (every
-  60 s, also covering leftovers from before an app restart). The temp file is only adopted when it is
-  plausibly complete; otherwise both files are kept and a warning is logged.
+  cleans them up in a periodic sweep (every 60 s, also covering leftovers from before an app restart): a
+  plausibly complete temp file is renamed over the recording, an obviously incomplete one is discarded (the
+  actual recording contains the full stream). Afterwards, a leftover, never-embedded thumbnail
+  (`<name>.jpg`) is embedded into the finished MP4 via ffmpeg (`-c copy`, no re-encoding) and the `.jpg` is
+  removed — leaving only the finished MP4 with its thumbnail. If embedding fails, recording and `.jpg` stay
+  untouched.
 - `--cookies-from-browser firefox` (twitch.conf) can fail while Firefox is running or the profile is
   locked. In that case check the yt-dlp error in `<channel>.ytdlp.err.log`.
 

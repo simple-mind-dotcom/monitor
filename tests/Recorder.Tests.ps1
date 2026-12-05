@@ -102,13 +102,13 @@ Describe 'Get-TempFileRepairPlan (Recorder)' -Tag 'Recorder' {
         $plans[0].Mode | Should -Be 'replace'
     }
 
-    It 'ueberspringt eine offenbar unvollstaendige Temp-Datei' {
-        $folder = Join-Path $TestDrive 'rec-skip'
+    It 'verwirft eine offenbar unvollstaendige Temp-Datei (discard)' {
+        $folder = Join-Path $TestDrive 'rec-discard'
         New-Item -ItemType Directory -Path $folder | Out-Null
         $null = New-TestFile -Folder $folder -Name '20260101_stream.mp4' -Bytes 1000
         $null = New-TestFile -Folder $folder -Name '20260101_stream.temp.mp4' -Bytes 100
         $plans = @(Get-TempFileRepairPlan -Folder $folder -Prefix '20260101_stream')
-        $plans[0].Mode | Should -Be 'skip'
+        $plans[0].Mode | Should -Be 'discard'
     }
 
     It 'beachtet nur Dateien mit passendem Praefix' {
@@ -151,5 +151,70 @@ Describe 'Get-TempFileRepairPlan ohne Praefix (Recorder)' -Tag 'Recorder' {
         $plans = @(Get-TempFileRepairPlan -Folder $folder -Prefix '20260101_stream')
         $plans.Count | Should -Be 1
         $plans[0].Target | Should -Be (Join-Path $folder '20260101_stream.mp4')
+    }
+}
+
+Describe 'Thumbnail-Einbettung (Recorder)' -Tag 'Recorder' {
+    BeforeAll {
+        Import-Module (Join-Path $PSScriptRoot '..\modules\Recorder.psm1') -Force -DisableNameChecking
+        # Request-ThumbnailEmbed loggt (Write-Log) - dafuer muss Logging initialisiert sein.
+        Import-Module (Join-Path $PSScriptRoot '..\modules\Logging.psm1') -Force -DisableNameChecking
+        Initialize-Logging -LogDirectory (Join-Path $TestDrive 'thumb-logs')
+        function New-TestFile {
+            param([string]$Folder, [string]$Name, [int]$Bytes)
+            $path = Join-Path $Folder $Name
+            Set-Content -LiteralPath $path -Value ('x' * $Bytes) -NoNewline
+            return (Get-Item -LiteralPath $path)
+        }
+    }
+
+    It 'Get-ThumbnailCandidates findet mp4+jpg-Paare und ignoriert jpg ohne mp4' {
+        $folder = Join-Path $TestDrive 'thumb-candidates'
+        New-Item -ItemType Directory -Path $folder | Out-Null
+        $null = New-TestFile -Folder $folder -Name '20260101_stream.mp4' -Bytes 100
+        $null = New-TestFile -Folder $folder -Name '20260101_stream.jpg' -Bytes 10
+        $null = New-TestFile -Folder $folder -Name '20260102_ohne_video.jpg' -Bytes 10
+        $null = New-TestFile -Folder $folder -Name '20260103_video_ohne_thumb.mp4' -Bytes 100
+        $targets = @(Get-ThumbnailCandidates -Folder $folder)
+        $targets.Count | Should -Be 1
+        $targets[0] | Should -Be (Join-Path $folder '20260101_stream.mp4')
+    }
+
+    It 'Get-ThumbnailEmbedArgs baut den ffmpeg-Aufruf in der richtigen Reihenfolge' {
+        $args2 = @(Get-ThumbnailEmbedArgs -Video 'C:\aufn\x.mp4' -Thumbnail 'C:\aufn\x.jpg' -Output 'C:\aufn\x.temp.mp4')
+        $args2[0] | Should -Be '-hide_banner'
+        $args2 | Should -Contain '-c'
+        $args2 | Should -Contain 'copy'
+        $args2 | Should -Contain '-disposition:v:1'
+        $args2 | Should -Contain 'attached_pic'
+        $args2 | Should -Contain '-movflags'
+        $args2 | Should -Contain '+faststart'
+        $args2[-1] | Should -Be 'C:\aufn\x.temp.mp4'
+    }
+
+    It 'Request-ThumbnailEmbed tut nichts ohne jpg' {
+        $folder = Join-Path $TestDrive 'thumb-noplayer'
+        New-Item -ItemType Directory -Path $folder | Out-Null
+        $null = New-TestFile -Folder $folder -Name '20260101_stream.mp4' -Bytes 100
+        $state = @{ RemuxJobs = New-Object System.Collections.ArrayList; Config = @{ FfmpegPath = 'ffmpeg' } }
+        Request-ThumbnailEmbed -State $state -Channel 'kanal' -Target (Join-Path $folder '20260101_stream.mp4') | Should -BeFalse
+        $state.RemuxJobs.Count | Should -Be 0
+    }
+
+    It 'Request-ThumbnailEmbed startet keinen Doppel-Job' {
+        $folder = Join-Path $TestDrive 'thumb-double'
+        New-Item -ItemType Directory -Path $folder | Out-Null
+        $null = New-TestFile -Folder $folder -Name 'x.mp4' -Bytes 100
+        $null = New-TestFile -Folder $folder -Name 'x.jpg' -Bytes 10
+        $state = @{
+            RemuxJobs = New-Object System.Collections.ArrayList
+            Config = @{ FfmpegPath = (Join-Path $folder 'does-not-exist-ffmpeg.exe') }
+        }
+        # ffmpeg existiert nicht -> Start-Process wirft -> die Funktion faengt es und startet keinen Job.
+        Request-ThumbnailEmbed -State $state -Channel 'kanal' -Target (Join-Path $folder 'x.mp4') | Should -BeFalse
+        # Ein vorhandener Job fuer dasselbe Ziel blockiert einen zweiten Versuch.
+        [void]$state.RemuxJobs.Add(@{ Target = (Join-Path $folder 'x.mp4') })
+        Request-ThumbnailEmbed -State $state -Channel 'kanal' -Target (Join-Path $folder 'x.mp4') | Should -BeFalse
+        $state.RemuxJobs.Count | Should -Be 1
     }
 }
