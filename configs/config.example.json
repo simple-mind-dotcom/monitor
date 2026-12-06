@@ -12,6 +12,7 @@
   "pollInterval": 30,
   "minFreeDiskSpaceGB": 5,
   "logLevel": "INFO",
+  "notifications": true,
   "playback": {
     "streamlinkPath": "streamlink",
     "playerPath": "",

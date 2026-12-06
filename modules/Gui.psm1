@@ -426,52 +426,6 @@ function Import-GuiFields {
     $f.musicConfigPath.Text = if ($dl -and $dl.musicConfigPath) { [string]$dl.musicConfigPath } else { [string]$State.Config.DownloadMusicConfigPath }
 }
 
-function Update-RuntimeConfig {
-    # Übernimmt eine neu geladene Konfiguration in die laufende App (ohne Neustart).
-    param([Parameter(Mandatory)][hashtable]$State, [Parameter(Mandatory)][hashtable]$NewConfig)
-
-    $State.Config = $NewConfig
-    Set-LogLevel -Level $NewConfig.LogLevel
-    $State.TwitchAccessToken = $null     # neue Zugangsdaten -> Token neu holen
-    $State.TokenExpiresAt = $null
-
-    $disabled = @(Get-DisabledChannels -Path $State.StatePath)
-    foreach ($name in $NewConfig.Channels) {
-        if (-not $State.Channels.ContainsKey($name)) {
-            $cs = New-ChannelState -Name $name
-            if ($disabled -contains $name) { $cs.Enabled = $false }
-            $State.Channels[$name] = $cs
-            Write-Log -Channel $name -Level INFO -Message 'Kanal über die Oberfläche hinzugefügt.'
-        }
-    }
-    foreach ($name in @($State.Channels.Keys)) {
-        if ($NewConfig.Channels -contains $name) { continue }
-        $cs = $State.Channels[$name]
-        if ($null -ne $cs.Process) {
-            # Aufnahme läuft noch: nicht abwürgen, aber nichts Neues mehr starten. Entfernt wird der Kanal später.
-            $cs.Enabled = $false
-            Write-Log -Channel $name -Level WARN -Message 'Kanal aus der Konfiguration entfernt; laufende Aufnahme wird noch beendet.'
-        }
-        else {
-            $State.Channels.Remove($name)
-            Write-Log -Level INFO -Message "Kanal entfernt: $name"
-        }
-    }
-
-    if ($State.Timers.Monitor) { $State.Timers.Monitor.Interval = [Math]::Max(15, [int]$NewConfig.PollInterval) * 1000 }
-
-    $problems = @($NewConfig.EnvironmentErrors | Where-Object { $_ })
-    if ($problems.Count -eq 0) {
-        $State.ConfigError = $null
-        # War das Monitoring wegen eines Konfigurationsfehlers nie gestartet, startet es jetzt.
-        if (-not $State.Timers.Monitor -and $State.IsRunning) { Start-Monitor -State $State }
-    }
-    else {
-        $State.ConfigError = $problems -join '; '
-    }
-    Write-Log -Level INFO -Message 'Konfiguration über die Oberfläche geändert und übernommen.'
-}
-
 function Save-GuiSettings {
     # Prüft die Felder, schreibt config.json (Sicherung: config.json.bak) und übernimmt die Werte live.
     # Unbekannte Schlüssel in config.json bleiben erhalten. Wirft bei Fehlern (config.json wird dann zurückgesetzt).

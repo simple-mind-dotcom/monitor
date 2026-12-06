@@ -80,3 +80,25 @@ Describe 'Get-NormalizedLogLevel (Logging)' -Tag 'Logging' {
         Set-LogLevel -Level 'INFO'
     }
 }
+
+Describe 'Initialize-Config notifications (Config)' -Tag 'Config' {
+    BeforeAll {
+        Import-Module (Join-Path $PSScriptRoot '..\modules\Config.psm1') -Force -DisableNameChecking
+    }
+
+    It 'notifications ist standardmaessig aktiv' {
+        $path = Join-Path $TestDrive 'config_default.json'
+        @{ channels = @('kanal1'); outputDirectory = (Join-Path $TestDrive 'rec1'); ytDlpPath = 'yt-dlp' } |
+            ConvertTo-Json | Set-Content -LiteralPath $path -Encoding UTF8
+        $cfg = Initialize-Config -Path $path
+        $cfg.Notifications | Should -Be $true
+    }
+
+    It 'notifications=false wird uebernommen' {
+        $path = Join-Path $TestDrive 'config_off.json'
+        @{ channels = @('kanal1'); outputDirectory = (Join-Path $TestDrive 'rec2'); ytDlpPath = 'yt-dlp'; notifications = $false } |
+            ConvertTo-Json | Set-Content -LiteralPath $path -Encoding UTF8
+        $cfg = Initialize-Config -Path $path
+        $cfg.Notifications | Should -Be $false
+    }
+}
