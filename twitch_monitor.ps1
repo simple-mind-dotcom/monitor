@@ -77,7 +77,7 @@ $script:AppState = @{
     ApiBackoffUntil = $null
     ApiBackoffFails = 0
     YtDlpVersionChecked = $false
-    Tray            = @{ NotifyIcon = $null; ContextMenu = $null }
+    Tray            = @{ NotifyIcon = $null; ContextMenu = $null; BoldFont = $null }
     LogPath         = Join-Path $script:ProjectRoot 'logs'
     StatePath       = Join-Path $script:ProjectRoot 'configs/state.json'
 }

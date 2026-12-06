@@ -83,20 +83,28 @@ function Clear-RecordingState {
 function Get-OrphanRecorder {
     # Sucht yt-dlp-Prozesse für diesen Kanal, die NICHT von dieser App-Instanz gehalten werden
     # (z. B. nach "Beenden (App)" oder einem Absturz). Gibt ein Array zurück (leer = keiner).
-    # Der Aufruf kostet ein paar hundert Millisekunden; er passiert nur direkt vor einem Aufnahmestart.
+    # Der Aufruf passiert nur direkt vor einem Aufnahmestart. Die WMI-Abfrage bekommt ein
+    # Timeout: Ein hängender WMI-Dienst darf den UI-Thread nicht dauerhaft blockieren.
     [CmdletBinding()]
     param([Parameter(Mandatory)][string]$Channel)
 
     $pattern = 'twitch\.tv/' + [regex]::Escape($Channel) + '(?=[\s"/?]|$)'
+    $sw = [System.Diagnostics.Stopwatch]::StartNew()
     try {
-        return @(Get-CimInstance -ClassName Win32_Process -ErrorAction Stop |
+        $result = @(Get-CimInstance -ClassName Win32_Process -OperationTimeoutSec 5 -ErrorAction Stop |
             Where-Object {
                 $_.ProcessId -ne $PID -and
                 $_.Name -match '^(yt-dlp|python|pythonw)(\.exe)?$' -and
                 $_.CommandLine -match $pattern
             })
+        $sw.Stop()
+        if ($sw.Elapsed.TotalSeconds -gt 3) {
+            Write-Log -Channel 'recorder' -Level WARN -Message ('WMI-Abfrage (Win32_Process) langsam: {0:N1} s' -f $sw.Elapsed.TotalSeconds)
+        }
+        return $result
     }
     catch {
+        Write-Log -Channel 'recorder' -Level WARN -Message "WMI-Abfrage (Win32_Process) fehlgeschlagen: $($_.Exception.Message)"
         return @()
     }
 }
