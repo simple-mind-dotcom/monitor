@@ -51,6 +51,13 @@ function Initialize-Tray {
     $State.Tray.NotifyIcon = $notify
     $State.Tray.ContextMenu = $menu
 
+    # Fett-Schrift genau einmal erzeugen. Ein neues Font-Objekt pro Menü-Rebuild war ein
+    # GDI-Handle-Leak (~1 Objekt/s): Nach einigen Stunden war das Windows-Limit erreicht,
+    # New-Object warf, das Menü blieb leer und "reagierte nicht mehr".
+    $State.Tray.BoldFont = New-Object System.Drawing.Font([System.Drawing.SystemFonts]::MenuFont, [System.Drawing.FontStyle]::Bold)
+    # Beim Öffnen des Menüs immer frisch aufbauen (Detail-Zeilen wie Aufnahme-Dauer sind sonst veraltet).
+    $menu.add_Opening({ Update-Tray -State $State -Force }.GetNewClosure())
+
     $timer = New-Object System.Windows.Forms.Timer
     $timer.Interval = 1000
     # GetNewClosure: Event-Handler sehen sonst die lokale Variable $State nicht mehr.
@@ -80,9 +87,35 @@ function Test-ChannelStatusUnknown {
     return $false
 }
 
+$script:TraySignature = $null
+
+function Get-TraySignature {
+    # Stabile Signatur des Tray-Menüinhalts: nur statusrelevante Daten (Konfigfehler, Pause,
+    # je Kanal Enabled/Live/unknown/recording/Wiedergabe/Titel). Bewusst NICHT Aufnahme-Dauer
+    # und -Größe: die ändern sich jede Sekunde und würden den Rebuild sonst wieder animieren.
+    [CmdletBinding()]
+    param([Parameter(Mandatory)][hashtable]$State, [Parameter(Mandatory)][string[]]$Sorted)
+
+    $parts = @('err=' + [bool]$State.ConfigError, 'paused=' + [bool]$State.IsPaused)
+    foreach ($name in $Sorted) {
+        $cs = $State.Channels[$name]
+        $quality = ''
+        if (Get-Command Get-PlaybackForChannel -ErrorAction SilentlyContinue) {
+            $job = Get-PlaybackForChannel -State $State -Channel $name
+            if ($job) { $quality = [string]$job.Quality }
+        }
+        $unknown = 0
+        if (Test-ChannelStatusUnknown -State $State -ChannelState $cs) { $unknown = 1 }
+        $recording = 0
+        if (Test-ChannelRecording -Channel $name -State $State) { $recording = 1 }
+        $parts += ('{0}={1},{2},{3},{4},{5},{6}' -f $name, [int][bool]$cs.Enabled, [bool]$cs.IsLive, $unknown, $recording, $quality, [string]$cs.Title)
+    }
+    return ($parts -join '|')
+}
+
 function Update-Tray {
     [CmdletBinding()]
-    param([Parameter(Mandatory)][hashtable]$State)
+    param([Parameter(Mandatory)][hashtable]$State, [switch]$Force)
 
     try {
         $menu = $State.Tray.ContextMenu
@@ -103,12 +136,28 @@ function Update-Tray {
         # Ein geöffnetes Menü nicht neu aufbauen (würde schließen/flackern und Klicks verschlucken).
         if ($menu.Visible) { return }
 
+        # Menü nur bei relevanter Änderung neu aufbauen statt bei jedem Tick (Last auf dem
+        # UI-Thread; mit -Force beim Öffnen des Menüs wird bewusst neu aufgebaut).
+        $sorted = @($State.Channels.Keys | ForEach-Object {
+            $c = $State.Channels[$_]
+            $p = 2
+            if ($c.IsLive -or (Test-ChannelRecording -Channel $_ -State $State)) { $p = 0 }
+            elseif (-not $c.Enabled) { $p = 3 }
+            elseif (Test-ChannelStatusUnknown -State $State -ChannelState $c) { $p = 1 }
+            [pscustomobject]@{ Priority = $p; Name = [string]$_ }
+        } | Sort-Object Priority, Name | ForEach-Object { $_.Name })
+        if (-not $Force) {
+            $signature = Get-TraySignature -State $State -Sorted $sorted
+            if ($signature -eq $script:TraySignature) { return }
+        }
+        $script:TraySignature = Get-TraySignature -State $State -Sorted $sorted
+
         $old = @($menu.Items)
         $menu.Items.Clear()
         foreach ($o in $old) { $o.Dispose() }
 		if (Get-Command Show-MainWindow -ErrorAction SilentlyContinue) {
 			$win = $menu.Items.Add('Fenster öffnen')
-			$win.Font = New-Object System.Drawing.Font($win.Font, [System.Drawing.FontStyle]::Bold)
+			$win.Font = $State.Tray.BoldFont
 			$win.add_Click({
 				try { Show-MainWindow -State $State }
 				catch { Write-Log -Level ERROR -Message "Tray (Fenster): $($_.Exception.Message)" }
@@ -134,14 +183,7 @@ function Update-Tray {
 
             # Live/Aufnahme zuerst, dann Status unbekannt, offline, inaktiv - innerhalb der Gruppen alphabetisch.
             # Inaktive Kanäle werden mit abgefragt und zeigen ihren Live-Status ebenfalls an.
-            $sorted = @($State.Channels.Keys | ForEach-Object {
-                $c = $State.Channels[$_]
-                $p = 2
-                if ($c.IsLive -or (Test-ChannelRecording -Channel $_ -State $State)) { $p = 0 }
-                elseif (-not $c.Enabled) { $p = 3 }
-                elseif (Test-ChannelStatusUnknown -State $State -ChannelState $c) { $p = 1 }
-                [pscustomobject]@{ Priority = $p; Name = [string]$_ }
-            } | Sort-Object Priority, Name | ForEach-Object { $_.Name })
+            # ($sorted wurde oben für die Signatur bereits berechnet.)
             foreach ($channel in $sorted) {
                 $cs = $State.Channels[$channel]
                 $unknown = Test-ChannelStatusUnknown -State $State -ChannelState $cs
@@ -284,6 +326,8 @@ function Dispose-Tray {
     if ($State.Timers.Tray) { $State.Timers.Tray.Stop(); $State.Timers.Tray.Dispose(); $State.Timers.Tray = $null }
     if ($State.Tray.NotifyIcon) { $State.Tray.NotifyIcon.Visible = $false; $State.Tray.NotifyIcon.Dispose(); $State.Tray.NotifyIcon = $null }
     if ($State.Tray.ContextMenu) { $State.Tray.ContextMenu.Dispose(); $State.Tray.ContextMenu = $null }
+    if ($State.Tray.BoldFont) { $State.Tray.BoldFont.Dispose(); $State.Tray.BoldFont = $null }
+    $script:TraySignature = $null
 }
 
-Export-ModuleMember -Function Initialize-Tray, Update-Tray, Set-TrayStatus, Dispose-Tray, Show-TrayBalloon, Format-Size
+Export-ModuleMember -Function Initialize-Tray, Update-Tray, Get-TraySignature, Set-TrayStatus, Dispose-Tray, Show-TrayBalloon, Format-Size
