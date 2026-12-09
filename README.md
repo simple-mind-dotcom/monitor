@@ -13,8 +13,11 @@ downloads by URL. Built with Windows PowerShell 5.1 — no runtime dependencies 
   is stopped and remuxed to `.mp4` when it ends.
 - **Tray icon** with live status per channel (grey = watching, red = recording, orange = paused) and a
   context menu with full control — live status is even shown for disabled channels. Each channel entry
-  expands directly to its controls: a "Überwachen" toggle (start/stop monitoring) and
-  "Anschauen" (open the live stream in your player — playback is tray-only).
+  expands directly to its controls: a "Überwachen" toggle (start/stop monitoring), "Aufnahme stoppen"
+  (stops the recording without removing the channel from monitoring) and
+  "Anschauen" (open the live stream in your player — playback is tray-only). The menu also offers
+  pause/resume, "Jetzt prüfen" (check now), "Konfiguration neu laden" (reload `config.json` after manual
+  edits, no restart needed) and shortcuts that open the recordings and logs folders.
 - **Modern GUI** (light/dark aware WinForms): channels with live status, downloads, a settings editor
   (writes `configs/config.json`; includes channels, folders and programmes, `pollInterval`,
   `minFreeDiskSpaceGB`, `logLevel` and the Twitch credentials), yt-dlp config pages and a log viewer.
@@ -35,6 +38,8 @@ downloads by URL. Built with Windows PowerShell 5.1 — no runtime dependencies 
 - **Stream playback details**: playback is non-blocking; a failed playback (e.g. channel offline) is
   reported via notification. Playback keeps running after "Beenden (App)" — like recordings — and can be
   stopped any time from the same menu.
+- **Recording notifications**: balloon messages when a recording starts and when it ends (with duration
+  and size); disable with `"notifications": false` in `configs/config.json`.
 - **Single instance** per session and autostart via Windows Task Scheduler.
 
 ## Requirements
@@ -87,6 +92,7 @@ powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\twitch_monitor.ps1 -Re
 | `ffmpegPath` | Path or command name of ffmpeg (remux, mp3 conversion) | `ffmpeg` |
 | `twitchClientId` / `twitchClientSecret` | Twitch API access (https://dev.twitch.tv/console) | – |
 | `minFreeDiskSpaceGB` | Minimum free disk space for starting new recordings (0 = check off) | 5 |
+| `notifications` | Recording notifications (balloon on recording start/end) | `true` |
 | `logLevel` | `INFO` (relevant events only) or `DEBUG` (adds routine details) | `INFO` |
 | `downloads.videoConfigPath` / `musicConfigPath` | yt-dlp configs for single downloads | `configs/download_*.conf` |
 | `downloads.videoDirectory` / `musicDirectory` | Target folders for single downloads | `~/Videos/downloads` resp. `~/Music/downloads` |

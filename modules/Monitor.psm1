@@ -108,6 +108,12 @@ function Invoke-MonitorCycle {
         # hier wird sie nur aufgeräumt (Log, Remux), sobald yt-dlp sich beendet hat.
         try { [void](Get-RecordingStatus -Channel $channel -State $State) }
         catch { Write-Log -Channel $channel -Level ERROR -Message "Aufräumen (inaktiv): $($_.Exception.Message)" }
+        # Aus der Konfiguration entfernte Kanaele raeumt Update-RuntimeConfig nur vor, solange die
+        # Aufnahme noch laeuft - hier, nach dem Ende der Aufnahme, fallen sie endgueltig weg.
+        if ($State.Config.Channels -notcontains $channel -and -not (Test-ChannelRecording -Channel $channel -State $State)) {
+            $State.Channels.Remove($channel)
+            Write-Log -Channel $channel -Level INFO -Message 'Entfernten Kanal aufgeräumt (Aufnahme beendet, kein Monitoring mehr).'
+        }
     }
 
     # Backoff nach Rate-Limit/Serverfehlern: die API nicht weiter belästigen.
@@ -392,6 +398,73 @@ function Set-ChannelEnabled {
     }
 }
 
+function Import-MonitorConfig {
+    # Liest config.json neu und uebernimmt die Werte in die laufende App (auch ohne GUI-Modul nutzbar,
+    # z. B. nach einer manuellen Aenderung der Datei - ein Neustart ist dafuer nicht mehr noetig).
+    [CmdletBinding()]
+    param([Parameter(Mandatory)][hashtable]$State)
+
+    try {
+        $path = Join-Path $State.ProjectRoot 'configs/config.json'
+        $new = Initialize-Config -Path $path
+        $null = Update-RuntimeConfig -State $State -NewConfig $new
+        $count = @($new.Channels).Count
+        Show-TrayBalloon -State $State -Title 'Konfiguration neu geladen' -Text "$count Kanäle, Abfrageintervall $($new.PollInterval) s"
+        return $true
+    }
+    catch {
+        Write-Log -Level ERROR -Message "Konfiguration konnte nicht neu geladen werden: $($_.Exception.Message)"
+        Show-TrayBalloon -State $State -Title 'Konfiguration fehlerhaft' -Text $_.Exception.Message -IsError $true
+        return $false
+    }
+}
+
+function Update-RuntimeConfig {
+    # Übernimmt eine neu geladene Konfiguration in die laufende App (ohne Neustart).
+    param([Parameter(Mandatory)][hashtable]$State, [Parameter(Mandatory)][hashtable]$NewConfig)
+
+    $State.Config = $NewConfig
+    Set-LogLevel -Level $NewConfig.LogLevel
+    $State.TwitchAccessToken = $null     # neue Zugangsdaten -> Token neu holen
+    $State.TokenExpiresAt = $null
+
+    $disabled = @(Get-DisabledChannels -Path $State.StatePath)
+    foreach ($name in $NewConfig.Channels) {
+        if (-not $State.Channels.ContainsKey($name)) {
+            $cs = New-ChannelState -Name $name
+            if ($disabled -contains $name) { $cs.Enabled = $false }
+            $State.Channels[$name] = $cs
+            Write-Log -Channel $name -Level INFO -Message 'Kanal über die Oberfläche hinzugefügt.'
+        }
+    }
+    foreach ($name in @($State.Channels.Keys)) {
+        if ($NewConfig.Channels -contains $name) { continue }
+        $cs = $State.Channels[$name]
+        if ($null -ne $cs.Process) {
+            # Aufnahme läuft noch: nicht abwürgen, aber nichts Neues mehr starten. Entfernt wird der Kanal später.
+            $cs.Enabled = $false
+            Write-Log -Channel $name -Level WARN -Message 'Kanal aus der Konfiguration entfernt; laufende Aufnahme wird noch beendet.'
+        }
+        else {
+            $State.Channels.Remove($name)
+            Write-Log -Level INFO -Message "Kanal entfernt: $name"
+        }
+    }
+
+    if ($State.Timers.Monitor) { $State.Timers.Monitor.Interval = [Math]::Max(15, [int]$NewConfig.PollInterval) * 1000 }
+
+    $problems = @($NewConfig.EnvironmentErrors | Where-Object { $_ })
+    if ($problems.Count -eq 0) {
+        $State.ConfigError = $null
+        # War das Monitoring wegen eines Konfigurationsfehlers nie gestartet, startet es jetzt.
+        if (-not $State.Timers.Monitor -and $State.IsRunning) { Start-Monitor -State $State }
+    }
+    else {
+        $State.ConfigError = $problems -join '; '
+    }
+    Write-Log -Level INFO -Message 'Konfiguration über die Oberfläche geändert und übernommen.'
+}
+
 function Pause-Monitor {
     param([Parameter(Mandatory)][hashtable]$State)
     $State.IsPaused = $true
@@ -480,4 +553,4 @@ function Start-YtDlpUpdate {
     }
 }
 
-Export-ModuleMember -Function New-ChannelState, Set-ChannelEnabled, Start-Monitor, Stop-Monitor, Pause-Monitor, Resume-Monitor, Invoke-MonitorCycle, Update-MonitorPoll, Test-YtDlpAge, Start-YtDlpUpdate
+Export-ModuleMember -Function New-ChannelState, Set-ChannelEnabled, Start-Monitor, Stop-Monitor, Pause-Monitor, Resume-Monitor, Invoke-MonitorCycle, Update-MonitorPoll, Test-YtDlpAge, Start-YtDlpUpdate, Update-RuntimeConfig, Import-MonitorConfig

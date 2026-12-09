@@ -14,8 +14,11 @@ yt-dlp und FFmpeg.
   geht und wird beim Ende gestoppt und zu `.mp4` remuxt.
 - **Tray-Icon** mit Live-Status je Kanal (grau = überwacht, rot = Aufnahme läuft, orange = pausiert) und
   Kontextmenü mit allen Steuerungen — der Live-Status wird auch für deaktivierte Kanäle angezeigt. Jeder
-  Kanal-Eintrag klappt direkt seine Steuerungen auf: "Überwachten"-Schalter (Monitoring an/aus) und
-  "Anschauen" (Live-Stream im Player öffnen; Wiedergabe gibt es nur im Tray).
+  Kanal-Eintrag klappt direkt seine Steuerungen auf: "Überwachten"-Schalter (Monitoring an/aus),
+  "Aufnahme stoppen" (endet die Aufnahme, ohne den Kanal aus der Überwachung zu nehmen) und
+  "Anschauen" (Live-Stream im Player öffnen; Wiedergabe gibt es nur im Tray). Dazu Pausieren/Fortsetzen,
+  "Jetzt prüfen", "Konfiguration neu laden" (nach manueller Bearbeitung von `config.json`, ohne Neustart)
+  sowie direkte Öffner für Aufnahme- und Log-Ordner.
 - **Moderne GUI** (WinForms, folgt Hell-/Dunkelmodus): Kanäle mit Live-Status, Downloads, Einstellungs-Editor
   (schreibt `configs/config.json`; umfasst Kanäle, Ordner und Programme, `pollInterval`,
   `minFreeDiskSpaceGB`, `logLevel` und die Twitch-Zugangsdaten), yt-dlp-Configs und Log-Ansicht.
@@ -36,6 +39,8 @@ yt-dlp und FFmpeg.
 - **Wiedergabe-Details**: Sie blockiert nicht; eine fehlgeschlagene Wiedergabe (z. B. Kanal offline) wird
   per Benachrichtigung gemeldet. Nach „Beenden (App)" läuft sie wie Aufnahmen weiter und lässt sich jederzeit
   über dasselbe Menü stoppen.
+- **Aufnahme-Benachrichtigungen**: Balloon-Meldungen beim Start und beim Ende einer Aufnahme (mit Dauer
+  und Größe); über `"notifications": false` in `configs/config.json` abschaltbar.
 - **Einzelinstanz** pro Sitzung und Autostart über Windows Task Scheduler.
 
 ## Voraussetzungen
@@ -88,6 +93,7 @@ powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\twitch_monitor.ps1 -Re
 | `ffmpegPath` | Pfad oder Befehlsname von ffmpeg (Remux, mp3-Konvertierung) | `ffmpeg` |
 | `twitchClientId` / `twitchClientSecret` | Twitch-API-Zugang (https://dev.twitch.tv/console) | – |
 | `minFreeDiskSpaceGB` | Freier Speicherplatz, unter dem keine neuen Aufnahmen starten (0 = Check aus) | 5 |
+| `notifications` | Aufnahme-Benachrichtigungen (Balloon bei Start/Ende einer Aufnahme) | `true` |
 | `logLevel` | `INFO` (nur relevante Ereignisse) oder `DEBUG` (zusätzlich Routine-Details) | `INFO` |
 | `downloads.videoConfigPath` / `musicConfigPath` | yt-dlp-Configs für Einzeldownloads | `configs/download_*.conf` |
 | `downloads.videoDirectory` / `musicDirectory` | Zielordner für Einzeldownloads | `~/Videos/downloads` bzw. `~/Music/downloads` |

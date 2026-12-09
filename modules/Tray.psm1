@@ -246,6 +246,20 @@ function Update-Tray {
                 }.GetNewClosure())
                 [void]$entry.DropDownItems.Add($monItem)
 
+                # Aufnahme stoppen, ohne die Überwachung des Kanals zu deaktivieren (der
+                # Überwachen-Schalter würde zusätzlich das Monitoring beenden).
+                if ($recording -and (Get-Command Stop-ChannelRecording -ErrorAction SilentlyContinue)) {
+                    $stopRec = New-Object System.Windows.Forms.ToolStripMenuItem -ArgumentList "$($script:Sym.Stop) Aufnahme stoppen"
+                    $stopRec.add_Click({
+                        try {
+                            Stop-ChannelRecording -Channel $channel -State $State | Out-Null
+                            Update-Tray -State $State
+                        }
+                        catch { Write-Log -Level ERROR -Message "Tray (Aufnahme stoppen): $($_.Exception.Message)" }
+                    }.GetNewClosure())
+                    [void]$entry.DropDownItems.Add($stopRec)
+                }
+
                 # Wiedergabe-Auswahl direkt am Kanal (nur mit Player-/streamlink-Modul).
                 if (Get-Command Request-StreamPlayback -ErrorAction SilentlyContinue) {
                     [void]$entry.DropDownItems.Add((New-Object System.Windows.Forms.ToolStripSeparator))
@@ -276,6 +290,55 @@ function Update-Tray {
         }
 
         [void]$menu.Items.Add((New-Object System.Windows.Forms.ToolStripSeparator))
+
+        # Pause/Fortsetzen und sofortige Prüfung (bisher nur in der GUI möglich).
+        if (-not $State.ConfigError -and (Get-Command Pause-Monitor -ErrorAction SilentlyContinue)) {
+            $pauseToggle = $menu.Items.Add($(if ($State.IsPaused) { "$($script:Sym.Play) Fortsetzen" } else { "$($script:Sym.Pause) Pausieren" }))
+            $pauseToggle.add_Click({
+                try {
+                    if ($State.IsPaused) { Resume-Monitor -State $State } else { Pause-Monitor -State $State }
+                    Update-Tray -State $State -Force
+                }
+                catch { Write-Log -Level ERROR -Message "Tray (Pausieren/Fortsetzen): $($_.Exception.Message)" }
+            }.GetNewClosure())
+            if (Get-Command Request-MonitorCycle -ErrorAction SilentlyContinue) {
+                $check = $menu.Items.Add("$($script:Sym.Timer) Jetzt prüfen")
+                $check.add_Click({
+                    try { Request-MonitorCycle -State $State }
+                    catch { Write-Log -Level ERROR -Message "Tray (Jetzt prüfen): $($_.Exception.Message)" }
+                }.GetNewClosure())
+            }
+            [void]$menu.Items.Add((New-Object System.Windows.Forms.ToolStripSeparator))
+        }
+
+        # Konfiguration ohne Neustart neu laden (nach manueller Bearbeitung von config.json).
+        if (Get-Command Import-MonitorConfig -ErrorAction SilentlyContinue) {
+            $reload = $menu.Items.Add('Konfiguration neu laden')
+            $reload.add_Click({
+                try { Import-MonitorConfig -State $State | Out-Null; Update-Tray -State $State -Force }
+                catch { Write-Log -Level ERROR -Message "Tray (Konfiguration neu laden): $($_.Exception.Message)" }
+            }.GetNewClosure())
+        }
+
+        # Ordner direkt öffnen (Aufnahmen bzw. Logs).
+        $openRec = $menu.Items.Add("$($script:Sym.Folder) Aufnahme-Ordner öffnen")
+        $openRec.add_Click({
+            try {
+                $dir = [string]$State.Config.OutputDirectory
+                if ($dir -and -not (Test-Path -LiteralPath $dir)) { New-Item -ItemType Directory -Path $dir -Force | Out-Null }
+                if ($dir) { Invoke-Item -LiteralPath $dir }
+            }
+            catch { Write-Log -Level ERROR -Message "Tray (Aufnahme-Ordner): $($_.Exception.Message)" }
+        }.GetNewClosure())
+        $openLog = $menu.Items.Add("$($script:Sym.Folder) Log-Ordner öffnen")
+        $openLog.add_Click({
+            try {
+                $dir = [string]$State.LogPath
+                if ($dir -and -not (Test-Path -LiteralPath $dir)) { New-Item -ItemType Directory -Path $dir -Force | Out-Null }
+                if ($dir) { Invoke-Item -LiteralPath $dir }
+            }
+            catch { Write-Log -Level ERROR -Message "Tray (Log-Ordner): $($_.Exception.Message)" }
+        }.GetNewClosure())
 
         # yt-dlp über scoop aktualisieren (Twitch ändert oft; yt-dlp muss aktuell bleiben).
         if (Get-Command Start-YtDlpUpdate -ErrorAction SilentlyContinue) {

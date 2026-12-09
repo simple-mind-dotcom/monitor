@@ -52,6 +52,7 @@ function Initialize-Config {
         TwitchClientSecret = [string]$raw.twitchClientSecret
         MinFreeDiskSpaceGB = if ($raw.minFreeDiskSpaceGB) { [double]$raw.minFreeDiskSpaceGB } else { 5 }
         LogLevel = if ($raw.logLevel) { ([string]$raw.logLevel).Trim() } else { 'INFO' }
+        Notifications = if ($null -ne $raw.notifications) { [bool]$raw.notifications } else { $true }
         PlaybackStreamlinkPath = if ($raw.playback.streamlinkPath) { [string]$raw.playback.streamlinkPath } else { 'streamlink' }
         PlaybackPlayerPath = [string]$raw.playback.playerPath
         PlaybackQuality = if ($raw.playback.quality) { ([string]$raw.playback.quality).Trim() } else { 'best' }

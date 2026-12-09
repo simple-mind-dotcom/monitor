@@ -80,6 +80,17 @@ function Clear-RecordingState {
     $ChannelState.StartedAt = $null
 }
 
+function Show-RecordingBalloon {
+    # Aufnahme-Benachrichtigungen (Start/Ende). Mit "notifications": false in config.json abschaltbar.
+    # Tray-Modul ist optional - ohne es passiert nichts.
+    [CmdletBinding()]
+    param([Parameter(Mandatory)][hashtable]$State, [Parameter(Mandatory)][string]$Title, [string]$Text = '', [bool]$IsError = $false)
+    if ($State.Config -and ($null -ne $State.Config.Notifications) -and -not [bool]$State.Config.Notifications) { return }
+    if (Get-Command Show-TrayBalloon -ErrorAction SilentlyContinue) {
+        Show-TrayBalloon -State $State -Title $Title -Text $Text -IsError $IsError
+    }
+}
+
 function Get-OrphanRecorder {
     # Sucht yt-dlp-Prozesse für diesen Kanal, die NICHT von dieser App-Instanz gehalten werden
     # (z. B. nach "Beenden (App)" oder einem Absturz). Gibt ein Array zurück (leer = keiner).
@@ -128,6 +139,7 @@ function Test-FreeDiskSpace {
         $cs.NextStartAt = (Get-Date).AddSeconds(300)
         Write-Log -Channel $Channel -Level ERROR -Message "Keine Aufnahme gestartet: $($cs.LastError) (nächster Versuch in 300 s)"
         Show-TrayBalloon -State $State -Title 'Speicherplatz niedrig' -Text "$($Channel): nur noch $([Math]::Round($freeGB, 1)) GB frei - Aufnahme verzögert." -IsError $true
+        return $false
     }
     catch { return $true }
 }
@@ -201,6 +213,7 @@ function Start-ChannelRecording {
         $cs.OutputPrefix = $baseName
         $cs.StartedAt = Get-Date
         Write-Log -Channel $Channel -Level INFO -Message "Aufnahme gestartet (PID $($process.Id)): $baseName"
+        Show-RecordingBalloon -State $State -Title 'Aufnahme gestartet' -Text "$Channel - $Title"
         return $true
     }
     catch {
@@ -594,6 +607,18 @@ function Get-RecordingStatus {
     $isShort = ($runtime.TotalSeconds -lt 60)
     $failed = ($code -ne 0) -or $isShort
 
+    if ($failed) {
+        Show-RecordingBalloon -State $State -Title 'Aufnahme abgebrochen' -Text "$Channel - Details: logs\$Channel.ytdlp.err.log" -IsError $true
+    }
+    else {
+        $sizeText = ''
+        if (Get-Command Format-Size -ErrorAction SilentlyContinue) {
+            $sizeText = ", Größe $(Format-Size -Bytes (Get-RecordingSize -Channel $Channel -State $State))"
+        }
+        $duration = '{0:00}:{1:mm\:ss}' -f [int][Math]::Floor($runtime.TotalHours), $runtime
+        Show-RecordingBalloon -State $State -Title 'Aufnahme beendet' -Text "$Channel - Dauer $duration$sizeText"
+    }
+
     if ($code -eq 0) {
         Write-Log -Channel $Channel -Level DEBUG -Message "yt-dlp hat sich beendet (Exit-Code 0, Laufzeit $([int]$runtime.TotalSeconds) s)."
     }
@@ -657,4 +682,4 @@ function Get-RecordingSize {
     return $sum
 }
 
-Export-ModuleMember -Function Start-ChannelRecording, Stop-ChannelRecording, Complete-PartialRecording, Get-TempFileRepairPlan, Invoke-TempFileRepair, Update-YtDlpLeftovers, Get-ThumbnailCandidates, Get-ThumbnailEmbedArgs, Request-ThumbnailEmbed, Test-ChannelRecording, Get-RecordingStatus, Get-RecordingSize, Get-OrphanRecorder, Update-RemuxJobs, Wait-RemuxJobs, ConvertTo-ArgumentString, Get-SafeFileName, Test-FreeDiskSpace
+Export-ModuleMember -Function Start-ChannelRecording, Stop-ChannelRecording, Complete-PartialRecording, Get-TempFileRepairPlan, Invoke-TempFileRepair, Update-YtDlpLeftovers, Get-ThumbnailCandidates, Get-ThumbnailEmbedArgs, Request-ThumbnailEmbed, Test-ChannelRecording, Get-RecordingStatus, Get-RecordingSize, Get-OrphanRecorder, Update-RemuxJobs, Wait-RemuxJobs, ConvertTo-ArgumentString, Get-SafeFileName, Test-FreeDiskSpace, Show-RecordingBalloon
